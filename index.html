@@ -512,6 +512,7 @@ body.in-battle .hero,body.in-battle .bar,body.in-battle #build{display:none!impo
 .tabs{display:flex;gap:6px;margin:10px 0 4px}
 .tabs button{flex:1;min-height:44px;border-radius:10px;border:1px solid var(--line);background:var(--panel2);color:var(--dim);font:inherit;font-weight:700;cursor:pointer}
 .tabs button.on{background:var(--sand);color:#1b1610;border-color:var(--sand)}
+.tabs.sub{margin:4px 0 2px}.tabs.sub button{min-height:36px;font-size:13px}
 .nst{margin:8px 0 0;font-size:14px;color:var(--dim)}
 .rk .nk{display:inline-block;font-size:16px;margin:0 6px 4px 0}
 .rk .vt{font-size:11.5px;color:var(--dim);border:1px solid var(--line);border-radius:6px;padding:1px 5px;vertical-align:2px}
@@ -2336,7 +2337,7 @@ function recordScore(sc) {
 }
 const entryOf = (sc, q, l, r) => ({ m: r, total: sc.total, grade: sc.grade, win: sc.win, floor: sc.win ? (r === 'raid' ? 3 : A.FLOORS) : sc.floor, n: sc.n, turns: sc.turns, hp: Math.round(sc.hpPct * 100), cost: sc.cost, solo: sc.soloChar, squad: q.slice(), lead: l.slice(), ver: A.VERS[r] });
 // ---------- 공유 랭킹 (artifact db: scores/<id>, 한 사람당 최고 기록 1개) ----------
-const NET = { db: null, user: null, uid: null, canWrite: null, owner: false, list: [], state: 'idle', delPend: null };
+const NET = { db: null, user: null, uid: null, canWrite: null, owner: false, list: [], listD: [], mode: 'raid', state: 'idle', delPend: null };
 const GRADES = ['SS', 'S', 'A', 'B', 'C', '-'];
 const NICK_KEY = 'aotRaidNick';
 const myNick = () => String(store.get(NICK_KEY) || '').trim().slice(0, 12);
@@ -2367,9 +2368,10 @@ function siteDb() {
   let subs = [];
   const load = async () => {
     try {
-      const r = await fetch(`${SITE.url}/rest/v1/scores?select=id,data&order=total.desc&limit=50`, { headers: siteHeaders(false) });
-      if (!r.ok) throw new Error('HTTP ' + r.status);
-      const rows = await r.json(); const snap = { docs: rows.map(x => ({ id: x.id, data: () => x.data || {} })), metadata: { fromCache: false } };
+      // 모드별로 따로 받아야 점수 단위가 큰 일반모드가 랭킹모드 목록을 밀어내지 않는다
+      const get = async m => { const r = await fetch(`${SITE.url}/rest/v1/scores?select=id,data&data->>m=eq.${m}&order=total.desc&limit=50`, { headers: siteHeaders(false) }); if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); };
+      const [ra, du] = await Promise.all([get('raid'), get('dungeon')]);
+      const rows = ra.concat(du); const snap = { docs: rows.map(x => ({ id: x.id, data: () => x.data || {} })), metadata: { fromCache: false } };
       subs.forEach(s => s.cb(snap));
     } catch (e) { subs.forEach(s => s.err && s.err(e)); }
   };
@@ -2383,7 +2385,7 @@ function netInit() {
     NET.state = 'loading'; NET.db = siteDb(); NET.owner = false; NET.canWrite = true;
     siteSecret().then(k => { NET.uid = k.id; renderNet(); });
     NET.db.collection('scores').orderBy('total', 'desc').limit(50).onSnapshot(snap => {
-      NET.all = snap.docs.map(d => cleanEntry(d.id, d.data())); NET.list = NET.all.filter(e => e.ver === A.VERS.raid); NET.state = 'ok'; renderNet();
+      NET.all = snap.docs.map(d => cleanEntry(d.id, d.data())); NET.list = NET.all.filter(e => e.ver === A.VERS.raid); NET.listD = NET.all.filter(e => e.ver === A.VERS.dungeon); NET.state = 'ok'; renderNet();
     }, () => { if (NET.state !== 'ok') NET.state = 'err'; renderNet(); });
     return;
   }
@@ -2423,14 +2425,15 @@ function renderNet() {
   $('netStat').textContent = st === 'off' ? (window.SITE_CFG ? '공유 랭킹 서버가 아직 연결되지 않았어요 (config.js). 내 기록 탭은 그대로 쓸 수 있어요.' : '공유 랭킹은 Claude에 로그인한 상태로 이 페이지를 열어야 보여요. 내 기록 탭은 그대로 쓸 수 있어요.')
     : st === 'loading' ? '공유 랭킹을 불러오는 중…' : st === 'slow' ? '공유 랭킹을 아직 못 불러왔어요. 잠시 뒤 다시 열어 보세요.'
     : st === 'err' ? '공유 랭킹을 불러오지 못했어요.' : st === 'cache' ? '저장된 목록을 보여 주는 중이에요. 최신이 아닐 수 있어요.'
-    : (NET.all || []).length > NET.list.length ? `랭킹모드 이번 시즌 기록만 보여요 (규칙이 바뀌기 전 기록 ${(NET.all || []).length - NET.list.length}개 숨김)` : '';
+    : (NET.all || []).length > NET.list.length + NET.listD.length ? `이번 시즌 기록만 보여요 (규칙이 바뀌기 전 기록 ${(NET.all || []).length - NET.list.length - NET.listD.length}개 숨김)` : '';
   $('netStat').hidden = !$('netStat').textContent;
-  $('netList').innerHTML = NET.list.length ? NET.list.map((e, i) => `<li class="${e.id === NET.uid ? 'me' : ''}"><span class="no">${i + 1}</span>
+  const dun = NET.mode === 'dungeon'; const L = dun ? NET.listD : NET.list; const myId = dun ? NET.uid + '-d' : NET.uid;
+  $('netList').innerHTML = L.length ? L.map((e, i) => `<li class="${e.id === myId ? 'me' : ''}"><span class="no">${i + 1}</span>
       <div><b class="nk">${esc(e.nick)}</b>${e.via === 'code' ? '<span class="vt">코드 등록</span>' : ''}${entryLine(e)}</div>
       <div class="sc">${gradeBadge(e.grade)}<b>${fmt(e.total)}</b></div>
-      <div class="ops"><button class="ghost ld" data-act="rankload" data-src="net" data-i="${i}">이 편성 불러오기</button>${NET.owner ? `<button class="ghost ld del" data-act="netdel" data-id="${esc(e.id)}">${NET.delPend === e.id ? '한 번 더 누르면 삭제' : '삭제'}</button>` : ''}</div></li>`).join('')
+      <div class="ops"><button class="ghost ld" data-act="rankload" data-src="${dun ? 'netd' : 'net'}" data-i="${i}">이 편성 불러오기</button>${NET.owner ? `<button class="ghost ld del" data-act="netdel" data-id="${esc(e.id)}">${NET.delPend === e.id ? '한 번 더 누르면 삭제' : '삭제'}</button>` : ''}</div></li>`).join('')
     : (st === 'ok' || st === 'cache') ? '<li class="empty">아직 아무도 없어요. 첫 기록을 올려 보세요.</li>' : '';
-  $('netHow').textContent = !NET.db ? '' : writer() ? '랭킹모드를 클리어하면 내 최고 점수가 자동으로 올라가요.' + (myNick() ? '' : ' 닉네임을 먼저 정해 주세요.')
+  $('netHow').textContent = !NET.db ? '' : writer() ? (NET.db.site ? '랭킹모드는 클리어하면, 일반모드는 판이 끝나면(클리어·전멸) 내 최고 점수가 자동으로 올라가요.' : '랭킹모드를 클리어하면 내 최고 점수가 자동으로 올라가요.') + (myNick() ? '' : ' 닉네임을 먼저 정해 주세요.')
     : '이 페이지에서는 직접 등록할 수 없어요. 결과 화면에서 기록 코드를 만들어 랭킹 주인에게 보내면 올라가요.';
   $('regBox').hidden = !(NET.owner && NET.db);
   renderNetRes();
@@ -2445,7 +2448,8 @@ function mineList(r) {
 function showRank(hlKey, tab) {
   rankHl = hlKey || null; rankTab = tab || rankTab || (NET.state === 'off' ? 'raid' : 'net');
   const hidden = rankAll().filter(e => e && e.ver !== A.VERS.raid && e.ver !== A.VERS.dungeon).length;
-  const body = rankTab === 'net' ? `<p class="nst">랭킹모드(코스트 30 보스전) 기록만 올라가요.</p><p class="nst" id="netStat"></p><ol class="rk" id="netList"></ol>
+  const mb = (m, nm) => `<button role="tab" aria-selected="${NET.mode === m}" class="${NET.mode === m ? 'on' : ''}" data-act="netmode" data-m="${m}">${nm}</button>`;
+  const body = rankTab === 'net' ? `${SITE ? `<div class="tabs sub" role="tablist">${mb('raid', '랭킹모드')}${mb('dungeon', '일반모드')}</div>` : '<p class="nst">랭킹모드(코스트 30 보스전) 기록만 올라가요.</p>'}<p class="nst" id="netStat"></p><ol class="rk" id="netList"></ol>
       <div class="nick"><label for="nickIn">내 닉네임</label><input id="nickIn" maxlength="12" autocomplete="off" value="${esc(myNick())}" placeholder="랭킹에 보일 이름"><button class="ghost" data-act="nicksave">저장</button></div>
       <p class="note" id="nickMsg" hidden></p><p class="note" id="netHow"></p>
       <details class="how" id="regBox" hidden><summary>기록 코드 등록 (랭킹 주인만)</summary>
@@ -2455,9 +2459,9 @@ function showRank(hlKey, tab) {
     : `<p class="nst">일반모드(던전) · 이 기기 기록 TOP 10</p><ol class="rk">${mineList('dungeon') || '<li class="empty">아직 기록이 없어요. 던전에 들어가면 여기에 쌓여요.</li>'}</ol>`;
   const tb = (t, nm) => `<button role="tab" aria-selected="${rankTab === t}" class="${rankTab === t ? 'on' : ''}" data-act="ranktab" data-t="${t}">${nm}</button>`;
   $('rankBox').innerHTML = `<div class="in"><h2>랭킹</h2>
-    <div class="tabs" role="tablist">${tb('net', '공유 랭킹')}${tb('raid', '내 기록')}${tb('dungeon', '일반모드')}</div>
+    <div class="tabs" role="tablist">${tb('net', '공유 랭킹')}${tb('raid', '내 기록·랭킹')}${tb('dungeon', '내 기록·일반')}</div>
     ${body}
-    <details class="how"><summary>점수 계산법</summary><p>${esc(scoreRules(rankTab === 'dungeon' ? 'dungeon' : 'raid'))}</p></details>
+    <details class="how"><summary>점수 계산법</summary><p>${esc(scoreRules(rankTab === 'dungeon' || (rankTab === 'net' && NET.mode === 'dungeon') ? 'dungeon' : 'raid'))}</p></details>
     <div class="row" style="justify-content:flex-end"><button class="go" data-act="rankclose">닫기</button></div></div>`;
   $('rankOv').hidden = false;
   if (rankTab === 'net') renderNet();
@@ -2480,7 +2484,7 @@ async function decodeRun(text) {
 }
 function makeEntry(sc, nick, run, via) {
   const d = new Date();
-  return Object.assign(entryOf(sc, run.q, run.l, 'raid'), { nick, date: `${d.getMonth() + 1}.${d.getDate()}`, at: Date.now(), via });
+  return Object.assign(entryOf(sc, run.q, run.l, run.m === 'dungeon' ? 'dungeon' : 'raid'), { nick, date: `${d.getMonth() + 1}.${d.getDate()}`, at: Date.now(), via });
 }
 async function putBest(docId, entry, run) {
   if (NET.db && NET.db.site) {
@@ -2492,11 +2496,11 @@ async function putBest(docId, entry, run) {
   if (old && old.ver === A.VERS.raid && Number(old.total) >= entry.total) { if (old.nick !== entry.nick) await ref.update({ nick: entry.nick }); return { kept: Number(old.total) }; }
   await ref.set(entry); return { saved: true };
 }
-const netPlace = id => { const i = NET.list.findIndex(e => e.id === id); return i >= 0 ? i + 1 : 0; };
+const netPlace = id => { const L = /-d$/.test(id) ? NET.listD : NET.list; const i = L.findIndex(e => e.id === id); return i >= 0 ? i + 1 : 0; };
 function renderNetRes() {
   const box = $('netRes'); if (!box || !game || !game.net) return;
   const g = game.net; const msg = $('netMsg');
-  if (g.doc && !g.busy) { const pl = netPlace(g.doc); if (pl && g.saved) msg.textContent = `공유 랭킹 ${pl}위에 올라갔어요.`; }
+  if (g.doc && !g.busy) { const pl = netPlace(g.doc); if (pl && g.saved) msg.textContent = `${g.run.m === 'dungeon' ? '일반모드 ' : ''}공유 랭킹 ${pl}위에 올라갔어요.`; }
 }
 async function netSubmit() {
   const g = game && game.net; if (!g || g.busy) return;
@@ -2506,7 +2510,7 @@ async function netSubmit() {
   g.busy = true; msg.textContent = '올리는 중…';
   try {
     const r = await putBest(NET.uid, makeEntry(g.sc, nick, g.run, 'self'), g.run);
-    g.doc = NET.uid; g.saved = !!r.saved;
+    g.doc = g.run.m === 'dungeon' ? NET.uid + '-d' : NET.uid; g.saved = !!r.saved;
     msg.textContent = r.saved ? '공유 랭킹에 올렸어요.' : `공유 랭킹에는 더 높은 내 기록(${fmt(r.kept)}점)이 있어서 그대로 뒀어요.`;
     $('netAct').hidden = true; if (inp) inp.closest('.nick').hidden = true;
   } catch (e) {
@@ -2543,7 +2547,7 @@ async function regCode() {
 async function saveNick() {
   const v = $('nickIn').value.trim().slice(0, 12); const m = $('nickMsg');
   store.set(NICK_KEY, v); m.hidden = false; m.textContent = v ? `닉네임을 '${v}'(으)로 정했어요.` : '닉네임을 지웠어요.';
-  if (v && writer() && NET.list.some(e => e.id === NET.uid)) { try { await NET.db.collection('scores').doc(NET.uid).update({ nick: v }); m.textContent += ' 공유 랭킹에도 바꿨어요.'; } catch (e) {} }
+  if (v && writer() && (NET.list.some(e => e.id === NET.uid) || NET.listD.some(e => e.id === NET.uid + '-d'))) { try { await NET.db.collection('scores').doc(NET.uid).update({ nick: v }); m.textContent += ' 공유 랭킹에도 바꿨어요.'; } catch (e) {} }
 }
 async function delEntry(id) {
   if (NET.delPend !== id) { NET.delPend = id; renderNet(); return; }
@@ -3356,6 +3360,7 @@ function achRecord(s) {
   return { got, fresh };
 }
 function showResult() {
+  if (game) NET.mode = game.rule === 'dungeon' ? 'dungeon' : 'raid';
   const s = st(); const win = s.result === 'win'; const raid = game.rule === 'raid';
   if (win && !game.quit && game.ach === undefined) game.ach = achRecord(s);
   const achTxt = win && game.ach ? `<div class="achn">업적: ${game.ach.got.map(k => esc(A.ACH.find(a => a.id === k).name) + (game.ach.fresh.includes(k) ? ' <b>(처음 달성!)</b>' : '')).join(', ')}</div>` : '';
@@ -3378,9 +3383,10 @@ function showResult() {
   const P = sc.parts;
   const placeTxt = place ? `내 기록 ${place}위${place === 1 ? ' · 최고 기록!' : ''}` : `내 기록 TOP 10 밖 · 10위는 ${fmt(list[9].total)}점`;
   let netRes = '';
-  if (raid) {
-    const run = { v: A.VERS.raid, m: 'raid', s: game.seed, q: game.squad.slice(), l: game.lead.slice(), h: JSON.parse(JSON.stringify(game.history)) };
+  if (raid || (SITE && !quit && s.result)) {
+    const run = { v: A.VERS[game.rule], m: game.rule, s: game.seed, q: game.squad.slice(), l: game.lead.slice(), h: JSON.parse(JSON.stringify(game.history)) };
     if (!game.net) game.net = { sc, run, busy: false, doc: null, saved: false, auto: false };
+    NET.mode = game.rule;
     const w = writer(), nick = myNick();
     netRes = `<div class="netres" id="netRes"><b class="nh">공유 랭킹</b>
       <div class="nick" ${nick ? 'hidden' : ''}><input id="nickIn2" maxlength="12" autocomplete="off" placeholder="닉네임 (랭킹에 보일 이름)"></div>
@@ -3402,7 +3408,7 @@ function showResult() {
       <li><span>생존 · 남은 HP ${Math.round(sc.hpPct * 100)}%</span><b>+${fmt(P.surv)}</b></li>
       <li><span>무사고 · ${sc.safeN}/${sc.units}명 안 쓰러짐</span><b>+${fmt(P.safe)}</b></li>` : ''}
       ${sc.soloChar ? `<li class="m"><span>에렌 솔로</span><b>${xf(sc.mult)}</b></li>` : ''}
-    </ul><p class="note">일반모드 기록은 이 기기에만 저장돼요. 공유 랭킹은 랭킹모드예요.</p>`;
+    </ul>${SITE ? '' : '<p class="note">일반모드 기록은 이 기기에만 저장돼요. 공유 랭킹은 랭킹모드예요.</p>'}`;
   if (win) {
     $('resBox').innerHTML = `${bigPic('kid')}<div class="in"><span class="lab">${raid ? '랭킹모드 클리어' : '길 속 던전 클리어'}</span><h2>땅울림 저지</h2>
       <blockquote>"…고마워. 날 멈춰 줘서. 이제야 좀 쉴 수 있겠어."</blockquote><cite>어린 시절의 에렌</cite>
@@ -3412,10 +3418,10 @@ function showResult() {
     $('resBox').innerHTML = `${bigPic('eren' + A.actOf(s.floor))}<div class="in"><span class="lab">${esc(A.floorLabel(s.floor))}에서 ${quit ? '포기' : '전멸'}</span><h2>${quit ? '퇴각' : '스쿼드 전멸'}</h2>
       <blockquote>"결국 아무도 날 막지 못했어."</blockquote><cite>에렌 예거</cite>
       <div class="score"><b class="tot">${fmt(sc.total)}</b><span class="pt">점</span></div>
-      <p class="place">${placeTxt}</p>${brk}${btns}</div>`;
+      <p class="place">${placeTxt}</p>${brk}${quit ? '' : netRes}${btns}</div>`;
   }
   $('result').hidden = false;
-  if (raid && win && !quit && writer() && myNick() && !game.net.auto) { game.net.auto = true; netSubmit(); }
+  if (game.net && (raid ? win : !!s.result) && !quit && writer() && myNick() && !game.net.auto) { game.net.auto = true; netSubmit(); }
 }
 function showPhase(n) {
   const p = PHASE_TXT[n]; game.shownPhase = n;
@@ -3547,6 +3553,7 @@ document.getElementById('app').addEventListener('click', e => {
   else if (a === 'dropRun') { store.del(RUN_KEY); renderBuild(); }
   else if (a === 'rank') showRank(game && game.rankKey);
   else if (a === 'ranktab') showRank(rankHl, b.dataset.t);
+  else if (a === 'netmode') { NET.mode = b.dataset.m === 'dungeon' ? 'dungeon' : 'raid'; showRank(rankHl, 'net'); }
   else if (a === 'nicksave') saveNick();
   else if (a === 'netsubmit') netSubmit();
   else if (a === 'mkcode') makeCode();
@@ -3554,9 +3561,9 @@ document.getElementById('app').addEventListener('click', e => {
   else if (a === 'netdel') delEntry(b.dataset.id);
   else if (a === 'rankclose') $('rankOv').hidden = true;
   else if (a === 'rankload') {
-    const src = b.dataset.src; const e = src === 'net' ? NET.list[+b.dataset.i] : rankList(src)[+b.dataset.i]; if (!e || !e.squad || !e.squad.length) return;
+    const src = b.dataset.src; const e = src === 'net' ? NET.list[+b.dataset.i] : src === 'netd' ? NET.listD[+b.dataset.i] : rankList(src)[+b.dataset.i]; if (!e || !e.squad || !e.squad.length) return;
     $('rankOv').hidden = true; if (game) toBuild();
-    rule = src === 'dungeon' ? 'dungeon' : 'raid'; store.set('aotRaidRule', rule);
+    rule = src === 'dungeon' || src === 'netd' ? 'dungeon' : 'raid'; store.set('aotRaidRule', rule);
     pick = e.squad.filter(id => BY[id]).slice(0, RL().startMax); lead = (e.lead || []).filter(id => pick.includes(id)).slice(0, LEAD);
     $('recNote').hidden = true; saveSquad(); renderBuild(); window.scrollTo(0, 0);
   }
